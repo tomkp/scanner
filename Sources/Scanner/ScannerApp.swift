@@ -19,6 +19,9 @@ struct ScannerApp: App {
                 Button("New Document") { model.requestNewDocument() }
                     .keyboardShortcut("n")
                     .disabled(model.pages.isEmpty || model.isScanning)
+                Button("Make PDFs Searchable…") { model.chooseFilesToMakeSearchable() }
+                    .keyboardShortcut("o")
+                    .disabled(model.isConverting)
             }
             CommandGroup(replacing: .saveItem) {
                 Button("Save As…") { model.saveAs() }
@@ -96,6 +99,12 @@ struct ContentView: View {
                 .help("Rename or move this document (⌘S)")
                 .disabled(model.pages.isEmpty || model.isScanning)
             }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+            guard !pdfs.isEmpty, !model.isConverting else { return false }
+            model.makeSearchable(pdfs)
+            return true
         }
         .confirmationDialog("Discard the unsaved pages?", isPresented: $model.confirmingNewDocument) {
             Button("Discard", role: .destructive) { model.newDocument() }
@@ -181,7 +190,7 @@ struct PreviewArea: View {
                 ContentUnavailableView {
                     Label("Ready to scan", systemImage: "scanner")
                 } description: {
-                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).\nPages are saved automatically, as one PDF per document, in Documents › Scans.")
+                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).\nPages are saved automatically, as one PDF per document, in Documents › Scans.\n\nTo make older scanned PDFs searchable, drop them here.")
                 }
             }
 
@@ -259,6 +268,11 @@ struct StatusLabel: View {
                 }
             case .scanning:
                 Text("Scanning page \(model.pages.count + 1)…")
+            case .working(let message):
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(message)
+                }
             case .ready(let message?):
                 Text(message)
             case .ready(nil):

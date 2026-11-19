@@ -13,6 +13,7 @@ final class ScanModel {
         case searching
         case ready(String?)
         case scanning
+        case working(String)
         case failed(String)
     }
 
@@ -337,6 +338,58 @@ final class ScanModel {
             }
         } catch {
             status = .failed("Couldn't export: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Existing PDFs
+
+    private(set) var isConverting = false
+
+    func chooseFilesToMakeSearchable() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents")
+        panel.prompt = "Make Searchable"
+        panel.message = "Choose scanned PDFs to make searchable. The originals are moved to the Bin."
+        guard panel.runModal() == .OK else { return }
+        makeSearchable(panel.urls)
+    }
+
+    func makeSearchable(_ urls: [URL]) {
+        let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
+        guard !pdfs.isEmpty, !isConverting else { return }
+        isConverting = true
+
+        Task {
+            var converted = 0, alreadySearchable = 0
+            var failures: [String] = []
+            for (index, url) in pdfs.enumerated() {
+                let progress = pdfs.count > 1 ? " (\(index + 1) of \(pdfs.count))" : ""
+                status = .working("Reading “\(url.lastPathComponent)”\(progress)…")
+                do {
+                    if let data = try await SearchablePDF.searchableData(for: url) {
+                        try SearchablePDF.replace(url, with: data)
+                        converted += 1
+                    } else {
+                        alreadySearchable += 1
+                    }
+                } catch {
+                    failures.append("“\(url.lastPathComponent)”: \(error.localizedDescription)")
+                }
+            }
+            isConverting = false
+
+            var summary: [String] = []
+            if converted > 0 { summary.append("Made \(converted) PDF\(converted == 1 ? "" : "s") searchable") }
+            if alreadySearchable > 0 {
+                summary.append("\(alreadySearchable) already \(alreadySearchable == 1 ? "was" : "were")")
+            }
+            if failures.isEmpty {
+                status = .ready(summary.joined(separator: " · ") + (converted > 0 ? " (originals in the Bin)" : ""))
+            } else {
+                status = .failed((summary + ["couldn't do \(failures.joined(separator: "; "))"]).joined(separator: " · "))
+            }
         }
     }
 
