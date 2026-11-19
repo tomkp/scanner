@@ -28,6 +28,8 @@
 	<string>NSApplication</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Scanner needs to find and talk to the scanner on your network.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Scanner saves your scans to Documents › Scans.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_uscan._tcp</string>

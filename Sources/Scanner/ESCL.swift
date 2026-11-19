@@ -228,9 +228,8 @@ enum PDFBuilder {
     static func make(_ pages: [ScannedPage]) -> Data? {
         let output = NSMutableData()
         guard let consumer = CGDataConsumer(data: output as CFMutableData) else { return nil }
-        var empty = CGRect.zero
         let info = [kCGPDFContextCreator as String: "Scanner"] as CFDictionary
-        guard let context = CGContext(consumer: consumer, mediaBox: &empty, info) else { return nil }
+        guard let context = CGContext(consumer: consumer, mediaBox: nil, info) else { return nil }
 
         for page in pages {
             guard let provider = CGDataProvider(data: page.jpeg as CFData),

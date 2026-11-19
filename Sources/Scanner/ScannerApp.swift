@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 // MARK: - App
 
@@ -17,17 +16,20 @@ struct ScannerApp: App {
         .defaultSize(width: 980, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Scan") { model.requestClear() }
+                Button("New Document") { model.requestNewDocument() }
                     .keyboardShortcut("n")
                     .disabled(model.pages.isEmpty || model.isScanning)
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Save as PDF…") { model.savePDF() }
+                Button("Save As…") { model.saveAs() }
                     .keyboardShortcut("s")
                     .disabled(model.pages.isEmpty || model.isScanning)
-                Button("Save as JPEG…") { model.saveJPEGs() }
+                Button("Export as JPEG…") { model.exportJPEGs() }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(model.pages.isEmpty || model.isScanning)
+                Divider()
+                Button("Show in Finder") { model.showInFinder() }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
             }
         }
     }
@@ -37,200 +39,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
-// MARK: - Model
-
-@Observable @MainActor
-final class ScanModel {
-    enum Status: Equatable {
-        case searching
-        case ready(String?)
-        case scanning
-        case failed(String)
-    }
-
-    var pages: [ScannedPage] = []
-    var selection: ScannedPage.ID?
-    var scanner: ScannerInfo?
-    var status: Status = .searching
-    var hasUnsavedPages = false
-    var confirmingClear = false
-
-    var colour = ColourMode(rawValue: UserDefaults.standard.string(forKey: "colour") ?? "") ?? .colour {
-        didSet { UserDefaults.standard.set(colour.rawValue, forKey: "colour") }
-    }
-    var resolution: Int = {
-        let saved = UserDefaults.standard.integer(forKey: "resolution")
-        return saved == 0 ? 300 : saved
-    }() {
-        didSet { UserDefaults.standard.set(resolution, forKey: "resolution") }
-    }
-    var paper = PaperSize(rawValue: UserDefaults.standard.string(forKey: "paper") ?? "") ?? .a4 {
-        didSet { UserDefaults.standard.set(paper.rawValue, forKey: "paper") }
-    }
-
-    @ObservationIgnored private var discovery: ScannerDiscovery?
-    @ObservationIgnored private var scanTask: Task<Void, Never>?
-    @ObservationIgnored private var currentJob: URL?
-
-    var isScanning: Bool { status == .scanning }
-
-    var selectedPage: ScannedPage? {
-        pages.first { $0.id == selection } ?? pages.last
-    }
-
-    // MARK: Discovery
-
-    func start() {
-        guard discovery == nil else { return }
-        let defaults = UserDefaults.standard
-        if let saved = defaults.string(forKey: "scannerURL"), let url = URL(string: saved) {
-            scanner = ScannerInfo(name: defaults.string(forKey: "scannerName") ?? "Scanner", baseURL: url)
-            status = .ready(nil)
-        }
-        let discovery = ScannerDiscovery { [weak self] info in self?.found(info) }
-        discovery.start()
-        self.discovery = discovery
-
-        Task {
-            try? await Task.sleep(for: .seconds(8))
-            if scanner == nil {
-                status = .failed("No scanner found. Check the printer is on and on the same Wi-Fi.")
-            }
-        }
-    }
-
-    private func found(_ info: ScannerInfo) {
-        if scanner == info, status != .searching { return }
-        scanner = info
-        UserDefaults.standard.set(info.baseURL.absoluteString, forKey: "scannerURL")
-        UserDefaults.standard.set(info.name, forKey: "scannerName")
-        switch status {
-        case .searching, .failed: status = .ready(nil)
-        default: break
-        }
-    }
-
-    // MARK: Scanning
-
-    func scan() {
-        guard let scanner, !isScanning else { return }
-        let settings = ScanSettings(colour: colour, dpi: resolution, paper: paper)
-        let client = ESCLClient(baseURL: scanner.baseURL)
-        status = .scanning
-
-        scanTask = Task {
-            defer { scanTask = nil; currentJob = nil }
-            do {
-                let job = try await client.startJob(settings)
-                currentJob = job
-                let data = try await client.fetchPage(job: job)
-                guard let page = ScannedPage(jpeg: data, dpi: settings.dpi) else { throw ScanError.badImage }
-                pages.append(page)
-                selection = page.id
-                hasUnsavedPages = true
-                status = .ready(pages.count == 1
-                    ? "Scanned. Add another page, or save."
-                    : "Page \(pages.count) added. Add another page, or save.")
-            } catch {
-                if let job = currentJob { await client.cancel(job: job) }
-                if Task.isCancelled {
-                    status = .ready(nil)
-                } else {
-                    status = .failed(error.localizedDescription)
-                }
-            }
-        }
-    }
-
-    func cancelScan() {
-        scanTask?.cancel()
-    }
-
-    // MARK: Pages
-
-    func delete(_ id: ScannedPage.ID) {
-        pages.removeAll { $0.id == id }
-        if selection == id { selection = pages.last?.id }
-        if pages.isEmpty { hasUnsavedPages = false }
-    }
-
-    func movePages(from source: IndexSet, to destination: Int) {
-        pages.move(fromOffsets: source, toOffset: destination)
-        hasUnsavedPages = true
-    }
-
-    func requestClear() {
-        if hasUnsavedPages { confirmingClear = true } else { clear() }
-    }
-
-    func clear() {
-        pages = []
-        selection = nil
-        hasUnsavedPages = false
-        if !isScanning { status = .ready(nil) }
-    }
-
-    // MARK: Saving
-
-    private var defaultName: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "Scan \(formatter.string(from: .now))"
-    }
-
-    func savePDF() {
-        guard !pages.isEmpty else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.pdf]
-        panel.nameFieldStringValue = defaultName + ".pdf"
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            guard let pdf = PDFBuilder.make(pages) else { throw ScanError.badImage }
-            try pdf.write(to: url)
-            saved(url.lastPathComponent)
-        } catch {
-            status = .failed("Couldn't save: \(error.localizedDescription)")
-        }
-    }
-
-    func saveJPEGs() {
-        guard !pages.isEmpty else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.jpeg]
-        panel.nameFieldStringValue = defaultName + ".jpg"
-        panel.canCreateDirectories = true
-        if pages.count > 1 {
-            panel.message = "Each page will be saved as its own JPEG, numbered."
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            if pages.count == 1 {
-                try pages[0].jpeg.write(to: url)
-                saved(url.lastPathComponent)
-            } else {
-                let base = url.deletingPathExtension().lastPathComponent
-                let folder = url.deletingLastPathComponent()
-                for (index, page) in pages.enumerated() {
-                    try page.jpeg.write(to: folder.appendingPathComponent("\(base) - page \(index + 1).jpg"))
-                }
-                saved("\(pages.count) JPEGs")
-            }
-        } catch {
-            status = .failed("Couldn't save: \(error.localizedDescription)")
-        }
-    }
-
-    private func saved(_ what: String) {
-        hasUnsavedPages = false
-        status = .ready("Saved \(what)")
-    }
-}
-
 // MARK: - Views
 
 struct ContentView: View {
     @Bindable var model: ScanModel
+
+    private var subtitle: String {
+        let count = model.pages.count
+        guard count > 0 else { return "" }
+        let pages = "\(count) page\(count == 1 ? "" : "s")"
+        if let name = model.documentName { return "\(name) — \(pages)" }
+        return "\(pages) — not saved"
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -244,33 +64,40 @@ struct ContentView: View {
             }
         }
         .navigationTitle("Scanner")
-        .navigationSubtitle(model.pages.isEmpty ? "" : "\(model.pages.count) page\(model.pages.count == 1 ? "" : "s")")
+        .navigationSubtitle(subtitle)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    model.requestClear()
+                    model.requestNewDocument()
                 } label: {
-                    Label("New Scan", systemImage: "trash")
+                    Label("New Document", systemImage: "doc.badge.plus")
                 }
-                .help("Discard pages and start again")
+                .help("Start a new document (⌘N)")
                 .disabled(model.pages.isEmpty || model.isScanning)
 
-                Menu {
-                    Button("Save as PDF…") { model.savePDF() }
-                    Button("Save as JPEG…") { model.saveJPEGs() }
+                Button {
+                    model.showInFinder()
                 } label: {
-                    Label("Save", systemImage: "square.and.arrow.down")
-                } primaryAction: {
-                    model.savePDF()
+                    Label("Show in Finder", systemImage: "folder")
                 }
-                .help("Save as PDF (⌘S)")
+                .help("Show in Finder")
+
+                Menu {
+                    Button("Save As…") { model.saveAs() }
+                    Button("Export as JPEG…") { model.exportJPEGs() }
+                } label: {
+                    Label("Save As", systemImage: "square.and.arrow.down")
+                } primaryAction: {
+                    model.saveAs()
+                }
+                .help("Rename or move this document (⌘S)")
                 .disabled(model.pages.isEmpty || model.isScanning)
             }
         }
-        .confirmationDialog("Discard the scanned pages?", isPresented: $model.confirmingClear) {
-            Button("Discard", role: .destructive) { model.clear() }
+        .confirmationDialog("Discard the unsaved pages?", isPresented: $model.confirmingNewDocument) {
+            Button("Discard", role: .destructive) { model.newDocument() }
         } message: {
-            Text("They haven't been saved yet.")
+            Text("The last autosave failed, so these pages aren't saved anywhere.")
         }
         .task { model.start() }
     }
@@ -331,7 +158,7 @@ struct PreviewArea: View {
                 ContentUnavailableView {
                     Label("Ready to scan", systemImage: "scanner")
                 } description: {
-                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).")
+                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).\nPages are saved automatically, as one PDF per document, in Documents › Scans.")
                 }
             }
 
@@ -408,7 +235,7 @@ struct StatusLabel: View {
                     Text("Looking for scanner…")
                 }
             case .scanning:
-                Text("Scanning on \(model.scanner?.displayName ?? "scanner")…")
+                Text("Scanning page \(model.pages.count + 1)…")
             case .ready(let message?):
                 Text(message)
             case .ready(nil):
