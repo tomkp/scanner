@@ -27,9 +27,24 @@ final class ScanModel {
     var confirmingNewDocument = false
 
     /// The PDF the current pages are saved to; nil until the first page is scanned.
-    private(set) var documentURL: URL?
+    private(set) var documentURL: URL? {
+        didSet {
+            if oldValue != documentURL, !isEditingName {
+                nameDraft = documentName ?? (userNamed ? nameDraft : "")
+            }
+        }
+    }
     /// Only true if the last autosave failed.
     private(set) var hasUnsavedPages = false
+
+    /// The text in the toolbar's name field.
+    var nameDraft = ""
+    /// Set by the view while the name field has focus, so auto-naming doesn't type over the user.
+    var isEditingName = false
+    /// The user has chosen a name, so never auto-rename this document.
+    @ObservationIgnored private var userNamed = false
+    @ObservationIgnored private var autoNamed = false
+    @ObservationIgnored private var documentID = UUID()
 
     var colour = ColourMode(rawValue: UserDefaults.standard.string(forKey: "colour") ?? "") ?? .colour {
         didSet { UserDefaults.standard.set(colour.rawValue, forKey: "colour") }
@@ -56,6 +71,10 @@ final class ScanModel {
 
     var documentName: String? {
         documentURL?.deletingPathExtension().lastPathComponent
+    }
+
+    var isReadingText: Bool {
+        pages.contains { $0.lines == nil }
     }
 
     // MARK: Discovery
@@ -127,6 +146,33 @@ final class ScanModel {
                 ? "Saved to “\(name)”"
                 : "Page \(pages.count) added to “\(name)”")
         }
+        recognizeText(on: page)
+    }
+
+    /// Reads the page's text, then re-saves so the PDF becomes searchable.
+    private func recognizeText(on page: ScannedPage) {
+        Task {
+            let lines = await TextRecognizer.recognize(jpeg: page.jpeg)
+            guard let index = pages.firstIndex(where: { $0.id == page.id }) else { return }
+            pages[index].lines = lines
+            autosave()
+            if index == 0 { nameFromText(lines) }
+        }
+    }
+
+    /// Gives a new document a meaningful name based on its first page.
+    private func nameFromText(_ lines: [RecognizedLine]) {
+        guard !userNamed, !autoNamed, documentURL != nil else { return }
+        autoNamed = true
+        let document = documentID
+        Task {
+            guard let name = await DocumentNamer.suggest(from: lines),
+                  document == documentID, !userNamed, !isEditingName
+            else { return }
+            if rename(to: name) {
+                status = .ready("Named “\(name)” from its text. Click the name to change it.")
+            }
+        }
     }
 
     func delete(_ id: ScannedPage.ID) {
@@ -137,9 +183,7 @@ final class ScanModel {
             if let url = documentURL {
                 try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
-            documentURL = nil
-            hasUnsavedPages = false
-            status = .ready(nil)
+            newDocument()
         } else if autosave(), let name = documentURL?.lastPathComponent {
             status = .ready("Saved “\(name)”")
         }
@@ -157,9 +201,62 @@ final class ScanModel {
     func newDocument() {
         pages = []
         selection = nil
+        userNamed = false
+        autoNamed = false
+        documentID = UUID()
         documentURL = nil
+        nameDraft = ""
         hasUnsavedPages = false
         if !isScanning { status = .ready(nil) }
+    }
+
+    // MARK: Naming
+
+    /// Called when the name field is submitted or loses focus.
+    func commitName() {
+        guard let name = DocumentNamer.sanitize(nameDraft) else {
+            nameDraft = documentName ?? ""   // empty or unusable: put the old name back
+            return
+        }
+        guard name != documentName else { return }
+        if documentURL == nil {
+            // Named before scanning: the file will be created with this name.
+            userNamed = true
+            nameDraft = name
+        } else if rename(to: name) {
+            userNamed = true
+            status = .ready("Renamed to “\(documentURL!.lastPathComponent)”")
+        }
+    }
+
+    @discardableResult
+    private func rename(to name: String) -> Bool {
+        guard let current = documentURL else { return false }
+        let target = Self.uniqueURL(in: current.deletingLastPathComponent(), named: name, ignoring: current)
+        do {
+            try FileManager.default.moveItem(at: current, to: target)
+            documentURL = target
+            return true
+        } catch {
+            nameDraft = documentName ?? ""
+            status = .failed("Couldn't rename: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// "name.pdf", or "name 2.pdf" etc. if taken by another file.
+    private static func uniqueURL(in folder: URL, named name: String, ignoring current: URL? = nil) -> URL {
+        func isFree(_ url: URL) -> Bool {
+            if let current, url.path.lowercased() == current.path.lowercased() { return true }
+            return !FileManager.default.fileExists(atPath: url.path)
+        }
+        var url = folder.appendingPathComponent(name + ".pdf")
+        var n = 2
+        while !isFree(url) {
+            url = folder.appendingPathComponent("\(name) \(n).pdf")
+            n += 1
+        }
+        return url
     }
 
     // MARK: Saving
@@ -168,13 +265,13 @@ final class ScanModel {
     @discardableResult
     private func autosave() -> Bool {
         guard !pages.isEmpty else { return true }
-        let url = documentURL ?? Self.newDocumentURL()
+        let url = documentURL ?? Self.newDocumentURL(named: userNamed ? nameDraft : nil)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
             guard let pdf = PDFBuilder.make(pages) else { throw ScanError.badImage }
             try pdf.write(to: url, options: .atomic)
-            documentURL = url
+            if documentURL != url { documentURL = url }
             hasUnsavedPages = false
             return true
         } catch {
@@ -184,17 +281,11 @@ final class ScanModel {
         }
     }
 
-    private static func newDocumentURL() -> URL {
+    private static func newDocumentURL(named name: String?) -> URL {
+        if let name { return uniqueURL(in: scansFolder, named: name) }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let base = "Scan \(formatter.string(from: .now))"
-        var url = scansFolder.appendingPathComponent(base + ".pdf")
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = scansFolder.appendingPathComponent("\(base) \(n).pdf")
-            n += 1
-        }
-        return url
+        return uniqueURL(in: scansFolder, named: "Scan \(formatter.string(from: .now))")
     }
 
     /// Renames and/or moves the document; later pages keep saving to the new file.
@@ -214,6 +305,7 @@ final class ScanModel {
             if let previous, previous.standardizedFileURL != url.standardizedFileURL {
                 try? FileManager.default.removeItem(at: previous)
             }
+            userNamed = true
             status = .ready("Saved as “\(url.lastPathComponent)”")
         } else {
             documentURL = previous

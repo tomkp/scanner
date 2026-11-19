@@ -48,8 +48,8 @@ struct ContentView: View {
         let count = model.pages.count
         guard count > 0 else { return "" }
         let pages = "\(count) page\(count == 1 ? "" : "s")"
-        if let name = model.documentName { return "\(name) — \(pages)" }
-        return "\(pages) — not saved"
+        if model.documentURL == nil { return "\(pages) · not saved" }
+        return "\(pages) · \(model.isReadingText ? "reading text…" : "searchable")"
     }
 
     var body: some View {
@@ -66,6 +66,9 @@ struct ContentView: View {
         .navigationTitle("Scanner")
         .navigationSubtitle(subtitle)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                NameField(model: model)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     model.requestNewDocument()
@@ -100,6 +103,26 @@ struct ContentView: View {
             Text("The last autosave failed, so these pages aren't saved anywhere.")
         }
         .task { model.start() }
+    }
+}
+
+/// The document's file name. Editing it renames the PDF.
+struct NameField: View {
+    @Bindable var model: ScanModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Document name", text: $model.nameDraft,
+                  prompt: Text("Name this document (or let Scanner name it)"))
+            .textFieldStyle(.roundedBorder)
+            .frame(minWidth: 220, idealWidth: 360, maxWidth: 420)
+            .focused($focused)
+            .onSubmit { focused = false }
+            .onChange(of: focused) { _, isFocused in
+                model.isEditingName = isFocused
+                if !isFocused { model.commitName() }
+            }
+            .help("Rename this document")
     }
 }
 

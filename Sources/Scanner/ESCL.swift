@@ -6,6 +6,7 @@
 //   DELETE <job url>                    -> cancel
 
 import AppKit
+import CoreText
 import Foundation
 import ImageIO
 
@@ -204,6 +205,8 @@ struct ScannedPage: Identifiable {
     let dpi: Int
     let image: NSImage
     let thumbnail: NSImage
+    /// Text found on the page; nil until recognition has finished.
+    var lines: [RecognizedLine]?
 
     init?(jpeg: Data, dpi: Int) {
         let thumbOptions: [CFString: Any] = [
@@ -243,9 +246,35 @@ enum PDFBuilder {
             let boxData = withUnsafeBytes(of: box) { Data($0) }
             context.beginPDFPage([kCGPDFContextMediaBox as String: boxData] as CFDictionary)
             context.draw(image, in: box)
+            if let lines = page.lines {
+                drawInvisibleText(lines, pageSize: box.size, in: context)
+            }
             context.endPDFPage()
         }
         context.closePDF()
         return output as Data
+    }
+
+    /// Lays recognised text over the image in invisible ink, so the PDF can be
+    /// searched, indexed by Spotlight, and its text selected and copied.
+    private static func drawInvisibleText(_ lines: [RecognizedLine], pageSize: CGSize, in context: CGContext) {
+        context.saveGState()
+        context.setTextDrawingMode(.invisible)
+        for line in lines {
+            let rect = CGRect(x: line.box.minX * pageSize.width, y: line.box.minY * pageSize.height,
+                              width: line.box.width * pageSize.width, height: line.box.height * pageSize.height)
+            guard rect.width > 1, rect.height > 1 else { continue }
+            let font = CTFontCreateWithName("Helvetica" as CFString, rect.height * 0.85, nil)
+            let string = NSAttributedString(string: line.text,
+                                            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            let ctLine = CTLineCreateWithAttributedString(string)
+            let width = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
+            guard width > 0 else { continue }
+            // Stretch each line horizontally so it covers the words it came from.
+            context.textMatrix = CGAffineTransform(scaleX: rect.width / width, y: 1)
+            context.textPosition = CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.2)
+            CTLineDraw(ctLine, context)
+        }
+        context.restoreGState()
     }
 }
