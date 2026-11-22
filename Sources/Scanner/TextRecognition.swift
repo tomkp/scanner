@@ -12,7 +12,8 @@ struct RecognizedLine: Sendable {
 }
 
 enum TextRecognizer {
-    static func recognize(jpeg: Data) async -> [RecognizedLine] {
+    /// `orientation` says which way up to read the page; boxes are relative to the page that way up.
+    static func recognize(jpeg: Data, orientation: CGImagePropertyOrientation = .up) async -> [RecognizedLine] {
         await Task.detached(priority: .userInitiated) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -20,7 +21,7 @@ enum TextRecognizer {
             // Fixed language: automatic detection adds ~55 s of model loading on every launch.
             request.recognitionLanguages = ["en-GB"]
             do {
-                try VNImageRequestHandler(data: jpeg).perform([request])
+                try VNImageRequestHandler(data: jpeg, orientation: orientation).perform([request])
             } catch {
                 return []
             }

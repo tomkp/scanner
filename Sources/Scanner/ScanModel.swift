@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 /// One "document" is the set of pages scanned since the last New Document.
 /// It is saved automatically, as a single PDF, every time a page is added,
-/// removed or reordered.
+/// removed, reordered or rotated.
 @Observable @MainActor
 final class ScanModel {
     enum Status: Equatable {
@@ -153,8 +153,11 @@ final class ScanModel {
     /// Reads the page's text, then re-saves so the PDF becomes searchable.
     private func recognizeText(on page: ScannedPage) {
         Task {
-            let lines = await TextRecognizer.recognize(jpeg: page.jpeg)
-            guard let index = pages.firstIndex(where: { $0.id == page.id }) else { return }
+            let lines = await TextRecognizer.recognize(jpeg: page.jpeg, orientation: page.orientation)
+            // Drop the result if the page has gone, or been rotated since.
+            guard let index = pages.firstIndex(where: { $0.id == page.id }),
+                  pages[index].quarterTurns == page.quarterTurns
+            else { return }
             pages[index].lines = lines
             autosave()
             if index == 0 { nameFromText(lines) }
@@ -188,6 +191,13 @@ final class ScanModel {
         } else if autosave(), let name = documentURL?.lastPathComponent {
             status = .ready("Saved “\(name)”")
         }
+    }
+
+    func rotate(_ id: ScannedPage.ID, clockwise: Bool) {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+        pages[index].rotate(clockwise: clockwise)
+        autosave()
+        recognizeText(on: pages[index])   // so the text layer lines up with the turned page
     }
 
     func movePages(from source: IndexSet, to destination: Int) {
@@ -326,13 +336,13 @@ final class ScanModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             if pages.count == 1 {
-                try pages[0].jpeg.write(to: url)
+                try pages[0].orientedJPEG.write(to: url)
                 status = .ready("Exported “\(url.lastPathComponent)”")
             } else {
                 let base = url.deletingPathExtension().lastPathComponent
                 let folder = url.deletingLastPathComponent()
                 for (index, page) in pages.enumerated() {
-                    try page.jpeg.write(to: folder.appendingPathComponent("\(base) - page \(index + 1).jpg"))
+                    try page.orientedJPEG.write(to: folder.appendingPathComponent("\(base) - page \(index + 1).jpg"))
                 }
                 status = .ready("Exported \(pages.count) JPEGs")
             }

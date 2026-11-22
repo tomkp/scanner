@@ -34,6 +34,18 @@ struct ScannerApp: App {
                 Button("Show in Finder") { model.showInFinder() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
             }
+            CommandMenu("Page") {
+                Button("Rotate Left") {
+                    if let id = model.selectedPage?.id { model.rotate(id, clockwise: false) }
+                }
+                .keyboardShortcut("l")
+                .disabled(model.selectedPage == nil)
+                Button("Rotate Right") {
+                    if let id = model.selectedPage?.id { model.rotate(id, clockwise: true) }
+                }
+                .keyboardShortcut("r")
+                .disabled(model.selectedPage == nil)
+            }
         }
     }
 }
@@ -71,6 +83,23 @@ struct ContentView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 NameField(model: model)
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    if let id = model.selectedPage?.id { model.rotate(id, clockwise: false) }
+                } label: {
+                    Label("Rotate Left", systemImage: "rotate.left")
+                }
+                .help("Rotate the page left (⌘L)")
+                .disabled(model.selectedPage == nil)
+
+                Button {
+                    if let id = model.selectedPage?.id { model.rotate(id, clockwise: true) }
+                } label: {
+                    Label("Rotate Right", systemImage: "rotate.right")
+                }
+                .help("Rotate the page right (⌘R)")
+                .disabled(model.selectedPage == nil)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -155,6 +184,9 @@ struct PageList: View {
                 .padding(.vertical, 6)
                 .tag(page.id)
                 .contextMenu {
+                    Button("Rotate Left") { model.rotate(page.id, clockwise: false) }
+                    Button("Rotate Right") { model.rotate(page.id, clockwise: true) }
+                    Divider()
                     Button("Delete Page", role: .destructive) { model.delete(page.id) }
                 }
             }

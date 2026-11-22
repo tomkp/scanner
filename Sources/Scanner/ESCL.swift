@@ -9,6 +9,7 @@ import AppKit
 import CoreText
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - Settings
 
@@ -201,14 +202,53 @@ final class ScannerDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDel
 
 struct ScannedPage: Identifiable {
     let id = UUID()
+    /// The scanner's JPEG, untouched: rotating never re-compresses it.
     let jpeg: Data
     let dpi: Int
-    let image: NSImage
-    let thumbnail: NSImage
-    /// Text found on the page; nil until recognition has finished.
+    /// Quarter turns clockwise (0–3) to show the page the right way up.
+    private(set) var quarterTurns = 0
+    private(set) var image: NSImage
+    private(set) var thumbnail: NSImage
+    /// Text found on the page, positioned for its current rotation; nil until recognition has finished.
     var lines: [RecognizedLine]?
 
     init?(jpeg: Data, dpi: Int) {
+        guard let (image, thumbnail) = Self.images(from: jpeg) else { return nil }
+        self.jpeg = jpeg
+        self.dpi = dpi
+        self.image = image
+        self.thumbnail = thumbnail
+    }
+
+    var orientation: CGImagePropertyOrientation {
+        [.up, .right, .down, .left][quarterTurns]
+    }
+
+    /// The JPEG with its orientation tag set, so other apps show it the right way up.
+    /// Only the metadata changes; the image data is copied as-is.
+    var orientedJPEG: Data {
+        guard quarterTurns != 0,
+              let source = CGImageSourceCreateWithData(jpeg as CFData, nil)
+        else { return jpeg }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil),
+              CGImageDestinationCopyImageSource(destination, source,
+                                                [kCGImageDestinationOrientation: orientation.rawValue] as CFDictionary, nil)
+        else { return jpeg }
+        return output as Data
+    }
+
+    mutating func rotate(clockwise: Bool) {
+        quarterTurns = (quarterTurns + (clockwise ? 1 : 3)) % 4
+        lines = nil   // the text has moved, so it's read again
+        if let (image, thumbnail) = Self.images(from: orientedJPEG) {
+            self.image = image
+            self.thumbnail = thumbnail
+        }
+    }
+
+    /// Full-size image and sidebar thumbnail, both honouring the JPEG's orientation tag.
+    private static func images(from jpeg: Data) -> (NSImage, NSImage)? {
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 360,
@@ -218,10 +258,7 @@ struct ScannedPage: Identifiable {
               let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
               let image = NSImage(data: jpeg)
         else { return nil }
-        self.jpeg = jpeg
-        self.dpi = dpi
-        self.image = image
-        self.thumbnail = NSImage(cgImage: thumb, size: .zero)
+        return (image, NSImage(cgImage: thumb, size: .zero))
     }
 }
 
@@ -240,12 +277,17 @@ enum PDFBuilder {
                                       shouldInterpolate: true, intent: .defaultIntent)
             else { continue }
             let pointsPerPixel = 72.0 / Double(page.dpi)
-            let box = CGRect(x: 0, y: 0,
-                             width: Double(image.width) * pointsPerPixel,
-                             height: Double(image.height) * pointsPerPixel)
+            let imageRect = CGRect(x: 0, y: 0,
+                                   width: Double(image.width) * pointsPerPixel,
+                                   height: Double(image.height) * pointsPerPixel)
+            let sideways = page.quarterTurns % 2 == 1
+            let box = sideways ? CGRect(x: 0, y: 0, width: imageRect.height, height: imageRect.width) : imageRect
             let boxData = withUnsafeBytes(of: box) { Data($0) }
             context.beginPDFPage([kCGPDFContextMediaBox as String: boxData] as CFDictionary)
-            context.draw(image, in: box)
+            context.saveGState()
+            context.concatenate(turn(imageRect.size, quarterTurns: page.quarterTurns))
+            context.draw(image, in: imageRect)
+            context.restoreGState()
             if let lines = page.lines {
                 drawInvisibleText(lines, pageSize: box.size, in: context)
             }
@@ -253,6 +295,18 @@ enum PDFBuilder {
         }
         context.closePDF()
         return output as Data
+    }
+
+    /// Maps an image of the given size, drawn at the origin, onto a page
+    /// that shows it turned clockwise by `quarterTurns` quarter turns.
+    private static func turn(_ size: CGSize, quarterTurns: Int) -> CGAffineTransform {
+        let (w, h) = (size.width, size.height)
+        return switch quarterTurns {
+        case 1: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w)
+        case 2: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h)
+        case 3: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0)
+        default: .identity
+        }
     }
 
     /// Lays recognised text over the image in invisible ink, so the PDF can be
