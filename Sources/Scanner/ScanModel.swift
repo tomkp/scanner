@@ -70,13 +70,18 @@ final class ScanModel {
     }
 
     @ObservationIgnored private let defaults: UserDefaults
+    /// Reads the text on a page. Replaceable, so tests needn't wait on Vision.
+    typealias Reader = @Sendable (_ jpeg: Data, _ orientation: CGImagePropertyOrientation) async -> [RecognizedLine]
+    @ObservationIgnored private let readText: Reader
     @ObservationIgnored private var discovery: ScannerDiscovery?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var currentJob: URL?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard,
+         readText: @escaping Reader = { await TextRecognizer.recognize(jpeg: $0, orientation: $1) }) {
         self.defaults = defaults
+        self.readText = readText
         colour = ColourMode(rawValue: defaults.string(forKey: "colour") ?? "") ?? .colour
         let saved = defaults.integer(forKey: "resolution")
         resolution = saved == 0 ? 300 : saved
@@ -313,7 +318,7 @@ final class ScanModel {
     /// Reads the page's text, then re-saves so the PDF becomes searchable.
     private func recognizeText(on page: ScannedPage) {
         Task {
-            let lines = await TextRecognizer.recognize(jpeg: page.jpeg, orientation: page.orientation)
+            let lines = await readText(page.jpeg, page.orientation)
             guard let index = setLines(lines, on: page) else { return }
             autosave()
             if index == 0 { nameFromText(lines) }
@@ -625,7 +630,7 @@ final class ScanModel {
         Task {
             for page in opened {
                 guard document == documentID else { return }
-                let lines = await TextRecognizer.recognize(jpeg: page.jpeg, orientation: page.orientation)
+                let lines = await readText(page.jpeg, page.orientation)
                 guard document == documentID else { return }
                 _ = setLines(lines, on: page)
             }

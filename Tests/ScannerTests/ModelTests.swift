@@ -4,14 +4,13 @@ import Testing
 @testable import Scanner
 
 /// These share `ScanModel.scansFolder`, so they run one at a time.
-///
-/// Adding a page reads its text for real, with Vision. The pages here are blank, so
-/// that is quick once Vision has loaded, but the first load can take a minute.
 @Suite(.serialized) @MainActor struct ModelTests {
     private func makeModel() -> (ScanModel, URL) {
         let folder = temporaryFolder()
         ScanModel.scansFolder = folder.appendingPathComponent("Scans")
-        let model = ScanModel(defaults: UserDefaults(suiteName: "ScannerTests-\(UUID().uuidString)")!)
+        // Text recognition is stubbed: Vision takes minutes to load on a CI machine.
+        let model = ScanModel(defaults: UserDefaults(suiteName: "ScannerTests-\(UUID().uuidString)")!,
+                              readText: { _, _ in [RecognizedLine(text: "Stub", box: CGRect(x: 0.1, y: 0.8, width: 0.2, height: 0.03))] })
         return (model, folder)
     }
 
@@ -25,7 +24,7 @@ import Testing
 
         model.addPage(page())
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
 
         let url = try #require(model.documentURL)
         #expect(url.deletingLastPathComponent().path == ScanModel.scansFolder.path)
@@ -33,6 +32,7 @@ import Testing
         #expect(PDFDocument(url: url)?.pageCount == 2)
         #expect(!model.hasUnsavedPages)
         #expect(!model.isReadingText)
+        #expect(PDFDocument(url: url)?.string?.contains("Stub") == true)   // the text layer was saved too
         #expect(try FileManager.default.contentsOfDirectory(atPath: ScanModel.scansFolder.path).count == 1)
     }
 
@@ -45,7 +45,7 @@ import Testing
         model.movePages(from: IndexSet(integer: 0), to: 3)   // wide goes last
         model.rotate(tall.id, clockwise: true)
         model.delete(third.id)
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
 
         let saved = try PDFImporter.pages(from: try #require(model.documentURL))
         #expect(saved.map(\.jpeg) == [tall.jpeg, wide.jpeg])
@@ -57,7 +57,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
 
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         let original = try #require(model.documentURL)
 
         model.nameDraft = "Gas bill: March/2026"
@@ -71,7 +71,7 @@ import Testing
 
         // Later pages keep going to the renamed file.
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         #expect(model.documentURL == renamed)
         #expect(PDFDocument(url: renamed)?.pageCount == 2)
         #expect(try FileManager.default.contentsOfDirectory(atPath: ScanModel.scansFolder.path).count == 1)
@@ -84,7 +84,7 @@ import Testing
         model.nameDraft = "Passport"
         model.commitName()
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         #expect(model.documentURL?.lastPathComponent == "Passport.pdf")
 
         // A second document of the same name doesn't overwrite the first.
@@ -92,7 +92,7 @@ import Testing
         model.nameDraft = "Passport"
         model.commitName()
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         #expect(model.documentURL?.lastPathComponent == "Passport 2.pdf")
     }
 
@@ -101,7 +101,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
 
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         let original = try #require(model.documentURL)
         let target = folder.appendingPathComponent("Elsewhere.pdf")
 
@@ -143,7 +143,7 @@ import Testing
 
         let added = page()
         model.addPage(added)
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
 
         #expect(model.documentURL == url)   // still the same file, not renamed
         let saved = try PDFImporter.pages(from: url)
@@ -158,7 +158,7 @@ import Testing
         try makeTextPDF(pages: ["Typed, not scanned"]).write(to: typed)
 
         model.addPage(page())
-        await model.finishWork(timeout: .seconds(180))
+        await model.finishWork()
         let current = model.documentURL
 
         await model.open(typed)
