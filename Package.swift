@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "Scanner",
-    platforms: [.macOS("26.0")],
+    platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Scanner", path: "Sources/Scanner")
+        .executableTarget(name: "Scanner", path: "Sources/Scanner"),
+        .testTarget(name: "ScannerTests", dependencies: ["Scanner"], path: "Tests/ScannerTests"),
     ]
 )

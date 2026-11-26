@@ -1,9 +1,4 @@
-// Talks to network scanners using eSCL (a.k.a. AirScan / Mopria scan):
-// plain HTTP + XML, supported by most modern HP, Canon, Epson and Brother devices.
-//
-//   POST /eSCL/ScanJobs                 -> 201, Location: <job url>
-//   GET  <job url>/NextDocument         -> 200 image (503 while still warming up)
-//   DELETE <job url>                    -> cancel
+// Scanned pages, and the PDFs they are written to and read back from.
 
 import AppKit
 import CoreText
@@ -11,194 +6,17 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-// MARK: - Settings
+// MARK: - Pages
 
-enum ColourMode: String, CaseIterable, Identifiable, Sendable {
-    case colour, greyscale
-    var id: String { rawValue }
-    var label: String { self == .colour ? "Colour" : "Greyscale" }
-    var escl: String { self == .colour ? "RGB24" : "Grayscale8" }
-}
-
-enum PaperSize: String, CaseIterable, Identifiable, Sendable {
-    case a4, letter, wholeGlass
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .a4: "A4"
-        case .letter: "US Letter"
-        case .wholeGlass: "Whole glass"
-        }
-    }
-    /// Size in 1/300ths of an inch, the unit eSCL uses for scan regions.
-    var region: (width: Int, height: Int) {
-        switch self {
-        case .a4: (2480, 3508)
-        case .letter: (2550, 3300)
-        case .wholeGlass: (2550, 3508)
-        }
-    }
-}
-
-struct ScanSettings: Sendable {
-    var colour: ColourMode
+/// Everything needed to write one page to a PDF. Unlike `ScannedPage` it holds no
+/// images for display, so it can be handed to a background task.
+struct PDFPageSource: Sendable {
+    var jpeg: Data
     var dpi: Int
-    var paper: PaperSize
-
-    var xml: String {
-        let r = paper.region
-        return """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <scan:ScanSettings xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
-          <pwg:Version>2.62</pwg:Version>
-          <scan:Intent>Document</scan:Intent>
-          <pwg:ScanRegions>
-            <pwg:ScanRegion>
-              <pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>
-              <pwg:XOffset>0</pwg:XOffset>
-              <pwg:YOffset>0</pwg:YOffset>
-              <pwg:Width>\(r.width)</pwg:Width>
-              <pwg:Height>\(r.height)</pwg:Height>
-            </pwg:ScanRegion>
-          </pwg:ScanRegions>
-          <pwg:InputSource>Platen</pwg:InputSource>
-          <scan:ColorMode>\(colour.escl)</scan:ColorMode>
-          <scan:XResolution>\(dpi)</scan:XResolution>
-          <scan:YResolution>\(dpi)</scan:YResolution>
-          <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>
-          <scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>
-        </scan:ScanSettings>
-        """
-    }
+    /// Quarter turns clockwise (0–3) to show the page the right way up.
+    var quarterTurns = 0
+    var lines: [RecognizedLine]?
 }
-
-// MARK: - Client
-
-enum ScanError: LocalizedError {
-    case busy
-    case http(Int)
-    case noJob
-    case timedOut
-    case badImage
-
-    var errorDescription: String? {
-        switch self {
-        case .busy: "The scanner is busy. Try again in a moment."
-        case .http(let code): "The scanner returned an error (HTTP \(code))."
-        case .noJob: "The scanner didn't start the scan."
-        case .timedOut: "The scan took too long."
-        case .badImage: "The scanner sent an image that couldn't be read."
-        }
-    }
-}
-
-struct ScannerInfo: Equatable, Sendable {
-    var name: String
-    var baseURL: URL   // e.g. http://HP0123456789AB.local:8080/eSCL
-
-    /// "HP ENVY Photo 7100 series [89ABCD] (1234)" -> "HP ENVY Photo 7100 series"
-    var displayName: String {
-        name.components(separatedBy: " [").first ?? name
-    }
-}
-
-struct ESCLClient: Sendable {
-    let baseURL: URL
-
-    private static let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 300   // high-dpi scans can take a while
-        config.timeoutIntervalForResource = 600
-        return URLSession(configuration: config)
-    }()
-
-    /// Starts a scan and returns the job URL.
-    func startJob(_ settings: ScanSettings) async throws -> URL {
-        var request = URLRequest(url: baseURL.appendingPathComponent("ScanJobs"))
-        request.httpMethod = "POST"
-        request.setValue("text/xml", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data(settings.xml.utf8)
-
-        let (_, response) = try await Self.session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        switch status {
-        case 201: break
-        case 503: throw ScanError.busy
-        default: throw ScanError.http(status)
-        }
-        guard let location = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
-              let jobURL = URL(string: location, relativeTo: baseURL)?.absoluteURL
-        else { throw ScanError.noJob }
-        return jobURL
-    }
-
-    /// Waits for and downloads the scanned page.
-    func fetchPage(job: URL) async throws -> Data {
-        let next = job.appendingPathComponent("NextDocument")
-        for _ in 0..<120 {
-            try Task.checkCancellation()
-            let (data, response) = try await Self.session.data(from: next)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 200, !data.isEmpty { return data }
-            if status == 503 {   // still warming up
-                try await Task.sleep(for: .seconds(1))
-                continue
-            }
-            throw ScanError.http(status)
-        }
-        throw ScanError.timedOut
-    }
-
-    func cancel(job: URL) async {
-        var request = URLRequest(url: job)
-        request.httpMethod = "DELETE"
-        _ = try? await Self.session.data(for: request)
-    }
-}
-
-// MARK: - Discovery (Bonjour _uscan._tcp)
-
-@MainActor
-final class ScannerDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private let browser = NetServiceBrowser()
-    private var resolving: [NetService] = []
-    private let onFound: (ScannerInfo) -> Void
-
-    init(onFound: @escaping (ScannerInfo) -> Void) {
-        self.onFound = onFound
-        super.init()
-    }
-
-    func start() {
-        browser.delegate = self
-        browser.searchForServices(ofType: "_uscan._tcp.", inDomain: "local.")
-    }
-
-    nonisolated func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        MainActor.assumeIsolated {
-            service.delegate = self
-            resolving.append(service)
-            service.resolve(withTimeout: 10)
-        }
-    }
-
-    nonisolated func netServiceDidResolveAddress(_ service: NetService) {
-        guard let host = service.hostName, service.port > 0 else { return }
-        var path = "eSCL"
-        if let txt = service.txtRecordData(),
-           let raw = NetService.dictionary(fromTXTRecord: txt)["rs"],
-           let rs = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-           !rs.isEmpty {
-            path = rs
-        }
-        let hostName = host.hasSuffix(".") ? String(host.dropLast()) : host
-        guard let url = URL(string: "http://\(hostName):\(service.port)/\(path)") else { return }
-        let info = ScannerInfo(name: service.name, baseURL: url)
-        MainActor.assumeIsolated { onFound(info) }
-    }
-}
-
-// MARK: - Pages & PDF
 
 struct ScannedPage: Identifiable {
     let id = UUID()
@@ -212,25 +30,45 @@ struct ScannedPage: Identifiable {
     /// Text found on the page, positioned for its current rotation; nil until recognition has finished.
     var lines: [RecognizedLine]?
 
-    init?(jpeg: Data, dpi: Int) {
-        guard let (image, thumbnail) = Self.images(from: jpeg) else { return nil }
+    init?(jpeg: Data, dpi: Int, quarterTurns: Int = 0) {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard let (image, thumbnail) = Self.images(from: Self.oriented(jpeg, quarterTurns: turns)) else { return nil }
         self.jpeg = jpeg
         self.dpi = dpi
+        self.quarterTurns = turns
         self.image = image
         self.thumbnail = thumbnail
     }
 
+    init?(_ source: PDFPageSource) {
+        self.init(jpeg: source.jpeg, dpi: source.dpi, quarterTurns: source.quarterTurns)
+        lines = source.lines
+    }
+
+    var source: PDFPageSource {
+        PDFPageSource(jpeg: jpeg, dpi: dpi, quarterTurns: quarterTurns, lines: lines)
+    }
+
     var orientation: CGImagePropertyOrientation {
+        Self.orientation(quarterTurns: quarterTurns)
+    }
+
+    private static func orientation(quarterTurns: Int) -> CGImagePropertyOrientation {
         [.up, .right, .down, .left][quarterTurns]
     }
 
     /// The JPEG with its orientation tag set, so other apps show it the right way up.
     /// Only the metadata changes; the image data is copied as-is.
     var orientedJPEG: Data {
+        Self.oriented(jpeg, quarterTurns: quarterTurns)
+    }
+
+    private static func oriented(_ jpeg: Data, quarterTurns: Int) -> Data {
         guard quarterTurns != 0,
               let source = CGImageSourceCreateWithData(jpeg as CFData, nil)
         else { return jpeg }
         let output = NSMutableData()
+        let orientation = orientation(quarterTurns: quarterTurns)
         guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil),
               CGImageDestinationCopyImageSource(destination, source,
                                                 [kCGImageDestinationOrientation: orientation.rawValue] as CFDictionary, nil)
@@ -262,10 +100,12 @@ struct ScannedPage: Identifiable {
     }
 }
 
+// MARK: - Writing PDFs
+
 enum PDFBuilder {
     /// Builds a PDF with one page per scan, sized to the real paper size.
     /// The JPEG data is embedded as-is (no re-compression), so files stay small.
-    static func make(_ pages: [ScannedPage]) -> Data? {
+    static func make(_ pages: [PDFPageSource]) -> Data? {
         let output = NSMutableData()
         guard let consumer = CGDataConsumer(data: output as CFMutableData) else { return nil }
         let info = [kCGPDFContextCreator as String: "Scanner"] as CFDictionary
@@ -311,7 +151,7 @@ enum PDFBuilder {
 
     /// Lays recognised text over the image in invisible ink, so the PDF can be
     /// searched, indexed by Spotlight, and its text selected and copied.
-    private static func drawInvisibleText(_ lines: [RecognizedLine], pageSize: CGSize, in context: CGContext) {
+    static func drawInvisibleText(_ lines: [RecognizedLine], pageSize: CGSize, in context: CGContext) {
         context.saveGState()
         context.setTextDrawingMode(.invisible)
         for line in lines {
@@ -324,11 +164,157 @@ enum PDFBuilder {
             let ctLine = CTLineCreateWithAttributedString(string)
             let width = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
             guard width > 0 else { continue }
-            // Stretch each line horizontally so it covers the words it came from.
-            context.textMatrix = CGAffineTransform(scaleX: rect.width / width, y: 1)
-            context.textPosition = CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.2)
+            // Stretch each line horizontally so it covers the words it came from. The page
+            // itself is scaled, not the text matrix: Core Text positions glyphs by their
+            // natural widths regardless, so a scaled text matrix leaves long lines running
+            // off the edge of the page, where they can't be found.
+            context.saveGState()
+            context.translateBy(x: rect.minX, y: rect.minY + rect.height * 0.2)
+            context.scaleBy(x: rect.width / width, y: 1)
+            context.textMatrix = .identity
+            context.textPosition = .zero
             CTLineDraw(ctLine, context)
+            context.restoreGState()
         }
         context.restoreGState()
+    }
+}
+
+// MARK: - Reading PDFs
+
+/// Reads a scanned PDF back into pages, so more can be added to it.
+///
+/// Only PDFs whose every page is a single full-page JPEG are accepted, which is what
+/// this app (and most scanning software) writes. The JPEGs are lifted out untouched,
+/// so opening and re-saving a document never degrades it. Anything else is refused
+/// rather than flattened into pictures.
+enum PDFImporter {
+    enum Failure: LocalizedError {
+        case unreadable, locked, notAScan
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: "It isn't a readable PDF."
+            case .locked: "It's password-protected."
+            case .notAScan: "It isn't a scanned document, so pages can't be added to it."
+            }
+        }
+    }
+
+    static func pages(from url: URL) throws -> [PDFPageSource] {
+        guard let document = CGPDFDocument(url as CFURL) else { throw Failure.unreadable }
+        guard document.isUnlocked else { throw Failure.locked }
+        guard document.numberOfPages > 0 else { throw Failure.notAScan }
+        return try (1...document.numberOfPages).map { number in
+            guard let page = document.page(at: number), let source = scan(on: page) else { throw Failure.notAScan }
+            return source
+        }
+    }
+
+    /// The page's JPEG and how it's turned, if the page is nothing but one full-page JPEG.
+    static func scan(on page: CGPDFPage) -> PDFPageSource? {
+        guard let resources = resources(of: page) else { return nil }
+        var xObjects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(resources, "XObject", &xObjects), let xObjects,
+              CGPDFDictionaryGetCount(xObjects) == 1
+        else { return nil }
+
+        var stream: CGPDFStreamRef?
+        CGPDFDictionaryApplyBlock(xObjects, { _, object, _ in
+            CGPDFObjectGetValue(object, .stream, &stream)
+            return true
+        }, nil)
+        guard let stream, let info = CGPDFStreamGetDictionary(stream) else { return nil }
+
+        var subtype: UnsafePointer<CChar>?
+        var pixelWidth: CGPDFInteger = 0
+        guard CGPDFDictionaryGetName(info, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image",
+              CGPDFDictionaryGetInteger(info, "Width", &pixelWidth), pixelWidth > 0
+        else { return nil }
+
+        var format = CGPDFDataFormat.raw
+        guard let data = CGPDFStreamCopyData(stream, &format), format == .jpegEncoded else { return nil }
+
+        // Where the image is drawn: it must be drawn once, and fill the page.
+        let placements = imagePlacements(on: page)
+        guard placements.count == 1, let placement = placements.first else { return nil }
+        let box = page.getBoxRect(.mediaBox)
+        let drawn = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
+        guard abs(drawn.minX - box.minX) < 2, abs(drawn.minY - box.minY) < 2,
+              abs(drawn.width - box.width) < 2, abs(drawn.height - box.height) < 2
+        else { return nil }
+
+        let turns: Int
+        if abs(placement.a) >= abs(placement.b) {
+            guard placement.a != 0, (placement.a > 0) == (placement.d > 0) else { return nil }   // mirrored
+            turns = placement.a > 0 ? 0 : 2
+        } else {
+            guard (placement.b > 0) != (placement.c > 0) else { return nil }
+            turns = placement.b < 0 ? 1 : 3
+        }
+        let pointsWide = hypot(placement.a, placement.b)
+        guard pointsWide > 0 else { return nil }
+        let dpi = Int((Double(pixelWidth) * 72 / pointsWide).rounded())
+        guard dpi > 0 else { return nil }
+        let rotation = ((Int(page.rotationAngle) / 90) % 4 + 4) % 4
+        return PDFPageSource(jpeg: data as Data, dpi: dpi, quarterTurns: (turns + rotation) % 4)
+    }
+
+    /// A page's resources, which may be inherited from its parents.
+    private static func resources(of page: CGPDFPage) -> CGPDFDictionaryRef? {
+        var node = page.dictionary
+        for _ in 0..<16 {
+            guard let current = node else { return nil }
+            var resources: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(current, "Resources", &resources), let resources { return resources }
+            var parent: CGPDFDictionaryRef?
+            CGPDFDictionaryGetDictionary(current, "Parent", &parent)
+            node = parent
+        }
+        return nil
+    }
+
+    private final class Placements {
+        var matrix = CGAffineTransform.identity
+        var saved: [CGAffineTransform] = []
+        var drawn: [CGAffineTransform] = []
+    }
+
+    /// The transform in effect each time the page draws an image (or other XObject):
+    /// it maps the unit square onto the area of the page the image covers.
+    private static func imagePlacements(on page: CGPDFPage) -> [CGAffineTransform] {
+        guard let table = CGPDFOperatorTableCreate() else { return [] }
+        defer { CGPDFOperatorTableRelease(table) }
+
+        CGPDFOperatorTableSetCallback(table, "q") { _, info in
+            let state = Unmanaged<Placements>.fromOpaque(info!).takeUnretainedValue()
+            state.saved.append(state.matrix)
+        }
+        CGPDFOperatorTableSetCallback(table, "Q") { _, info in
+            let state = Unmanaged<Placements>.fromOpaque(info!).takeUnretainedValue()
+            if let matrix = state.saved.popLast() { state.matrix = matrix }
+        }
+        CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in
+            let state = Unmanaged<Placements>.fromOpaque(info!).takeUnretainedValue()
+            var values = [CGPDFReal](repeating: 0, count: 6)
+            for index in (0..<6).reversed() {
+                guard CGPDFScannerPopNumber(scanner, &values[index]) else { return }
+            }
+            let matrix = CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3],
+                                           tx: values[4], ty: values[5])
+            state.matrix = matrix.concatenating(state.matrix)
+        }
+        CGPDFOperatorTableSetCallback(table, "Do") { _, info in
+            let state = Unmanaged<Placements>.fromOpaque(info!).takeUnretainedValue()
+            state.drawn.append(state.matrix)
+        }
+
+        let placements = Placements()
+        let content = CGPDFContentStreamCreateWithPage(page)
+        defer { CGPDFContentStreamRelease(content) }
+        let scanner = CGPDFScannerCreate(content, table, Unmanaged.passUnretained(placements).toOpaque())
+        defer { CGPDFScannerRelease(scanner) }
+        guard CGPDFScannerScan(scanner) else { return [] }
+        return placements.drawn
     }
 }

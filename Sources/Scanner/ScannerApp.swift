@@ -6,9 +6,9 @@ import SwiftUI
 @main
 struct ScannerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = ScanModel()
 
     var body: some Scene {
+        let model = appDelegate.model
         Window("Scanner", id: "main") {
             ContentView(model: model)
                 .frame(minWidth: 760, minHeight: 560)
@@ -19,8 +19,11 @@ struct ScannerApp: App {
                 Button("New Document") { model.requestNewDocument() }
                     .keyboardShortcut("n")
                     .disabled(model.pages.isEmpty || model.isScanning)
-                Button("Make PDFs Searchable…") { model.chooseFilesToMakeSearchable() }
+                Button("Open Scan…") { model.chooseScanToOpen() }
                     .keyboardShortcut("o")
+                    .disabled(model.isScanning)
+                Button("Make PDFs Searchable…") { model.chooseFilesToMakeSearchable() }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(model.isConverting)
             }
             CommandGroup(replacing: .saveItem) {
@@ -50,8 +53,21 @@ struct ScannerApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = ScanModel()
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Holds quitting until the document is fully written, so the last scan isn't lost or left unsearchable.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !model.pages.isEmpty else { return .terminateNow }
+        Task {
+            await model.finishWork()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 }
 
 // MARK: - Views
@@ -222,7 +238,7 @@ struct PreviewArea: View {
                 ContentUnavailableView {
                     Label("Ready to scan", systemImage: "scanner")
                 } description: {
-                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).\nPages are saved automatically, as one PDF per document, in Documents › Scans.\n\nTo make older scanned PDFs searchable, drop them here.")
+                    Text("Put a page face down on the glass, lined up with the corner arrow, then press Scan (↩).\nPages are saved automatically, as one PDF per document, in Documents › Scans.\n\nTo add pages to an earlier scan, open it (⌘O).\nTo make older scanned PDFs searchable, drop them here.")
                 }
             }
 
@@ -243,21 +259,42 @@ struct ControlBar: View {
     @Bindable var model: ScanModel
 
     var body: some View {
+        // Each picker shows what will really be used: the saved choice if this
+        // scanner supports it, otherwise the nearest thing it does support.
+        let settings = model.settings
         HStack(spacing: 10) {
-            Picker("Colour", selection: $model.colour) {
-                ForEach(ColourMode.allCases) { Text($0.label).tag($0) }
+            if model.scanners.count > 1 {
+                Picker("Scanner", selection: $model.selectedScannerName) {
+                    ForEach(model.scanners) { Text($0.displayName).tag($0.name) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("Which scanner to use")
+            }
+
+            if model.availableSources.count > 1 {
+                Picker("Source", selection: Binding(get: { settings.source }, set: { model.source = $0 })) {
+                    ForEach(model.availableSources) { Text($0.label).tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("Scan from the glass or the document feeder")
+            }
+
+            Picker("Colour", selection: Binding(get: { settings.colour }, set: { model.colour = $0 })) {
+                ForEach(model.availableColours) { Text($0.label).tag($0) }
             }
             .labelsHidden()
             .fixedSize()
 
-            Picker("Resolution", selection: $model.resolution) {
-                ForEach([150, 300, 600], id: \.self) { Text("\($0) dpi").tag($0) }
+            Picker("Resolution", selection: Binding(get: { settings.dpi }, set: { model.resolution = $0 })) {
+                ForEach(model.availableResolutions, id: \.self) { Text("\($0) dpi").tag($0) }
             }
             .labelsHidden()
             .fixedSize()
 
-            Picker("Size", selection: $model.paper) {
-                ForEach(PaperSize.allCases) { Text($0.label).tag($0) }
+            Picker("Size", selection: Binding(get: { model.effectivePaper }, set: { model.paper = $0 })) {
+                ForEach(model.availablePapers) { Text($0.label(for: settings.source)).tag($0) }
             }
             .labelsHidden()
             .fixedSize()
