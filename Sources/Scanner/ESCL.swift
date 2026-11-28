@@ -1,15 +1,12 @@
 // Talks to network scanners using eSCL (a.k.a. AirScan / Mopria scan):
-// plain HTTP + XML, supported by most modern HP, Canon, Epson and Brother devices.
+// plain HTTP(S) + XML, supported by most modern HP, Canon, Epson and Brother devices.
 //
+//   GET  /eSCL/ScannerCapabilities      -> 200, XML describing what the scanner can do
 //   POST /eSCL/ScanJobs                 -> 201, Location: <job url>
-//   GET  <job url>/NextDocument         -> 200 image (503 while still warming up)
+//   GET  <job url>/NextDocument         -> 200 image (503 while still warming up, 404 when done)
 //   DELETE <job url>                    -> cancel
 
-import AppKit
-import CoreText
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
 // MARK: - Settings
 
@@ -20,66 +17,232 @@ enum ColourMode: String, CaseIterable, Identifiable, Sendable {
     var escl: String { self == .colour ? "RGB24" : "Grayscale8" }
 }
 
+enum InputSource: String, CaseIterable, Identifiable, Sendable {
+    case flatbed, feeder, feederDuplex
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .flatbed: "Flatbed"
+        case .feeder: "Feeder"
+        case .feederDuplex: "Feeder, both sides"
+        }
+    }
+    var usesFeeder: Bool { self != .flatbed }
+}
+
 enum PaperSize: String, CaseIterable, Identifiable, Sendable {
-    case a4, letter, wholeGlass
+    case a4, letter, legal, wholeGlass
     var id: String { rawValue }
     var label: String {
         switch self {
         case .a4: "A4"
         case .letter: "US Letter"
+        case .legal: "US Legal"
         case .wholeGlass: "Whole glass"
         }
     }
-    /// Size in 1/300ths of an inch, the unit eSCL uses for scan regions.
-    var region: (width: Int, height: Int) {
+    /// A feeder has no glass, so there the largest size goes by another name.
+    func label(for source: InputSource) -> String {
+        self == .wholeGlass && source.usesFeeder ? "Largest" : label
+    }
+
+    /// Size in 1/300ths of an inch, the unit eSCL uses for scan regions; nil means "as big as possible".
+    var nominal: ScanRegion? {
         switch self {
-        case .a4: (2480, 3508)
-        case .letter: (2550, 3300)
-        case .wholeGlass: (2550, 3508)
+        case .a4: ScanRegion(width: 2480, height: 3508)
+        case .letter: ScanRegion(width: 2550, height: 3300)
+        case .legal: ScanRegion(width: 2550, height: 4200)
+        case .wholeGlass: nil
         }
+    }
+
+    /// The region to ask for, kept within what the scanner says it can do (if known).
+    func region(within limit: ScanRegion?) -> ScanRegion {
+        guard let nominal else { return limit ?? ScanRegion(width: 2550, height: 3508) }
+        guard let limit else { return nominal }
+        return ScanRegion(width: min(nominal.width, limit.width), height: min(nominal.height, limit.height))
+    }
+
+    /// Whether the paper fits a scanner with the given limits. A4 and Letter are always
+    /// offered (trimmed if need be), since every flatbed is roughly that size.
+    func fits(_ limit: ScanRegion?) -> Bool {
+        guard self == .legal else { return true }
+        guard let limit, let nominal else { return false }
+        return limit.width >= nominal.width && limit.height >= nominal.height
     }
 }
 
-struct ScanSettings: Sendable {
+/// Width and height in 1/300ths of an inch.
+struct ScanRegion: Equatable, Sendable {
+    var width: Int
+    var height: Int
+}
+
+struct ScanSettings: Equatable, Sendable {
     var colour: ColourMode
     var dpi: Int
-    var paper: PaperSize
+    var source: InputSource = .flatbed
+    var region: ScanRegion
+    /// The eSCL version the scanner reports; echoed back, as some scanners insist on a match.
+    var version = "2.62"
 
     var xml: String {
-        let r = paper.region
+        let duplex = source == .feederDuplex ? "\n  <scan:Duplex>true</scan:Duplex>" : ""
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <scan:ScanSettings xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm">
-          <pwg:Version>2.62</pwg:Version>
+          <pwg:Version>\(version)</pwg:Version>
           <scan:Intent>Document</scan:Intent>
           <pwg:ScanRegions>
             <pwg:ScanRegion>
               <pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>
               <pwg:XOffset>0</pwg:XOffset>
               <pwg:YOffset>0</pwg:YOffset>
-              <pwg:Width>\(r.width)</pwg:Width>
-              <pwg:Height>\(r.height)</pwg:Height>
+              <pwg:Width>\(region.width)</pwg:Width>
+              <pwg:Height>\(region.height)</pwg:Height>
             </pwg:ScanRegion>
           </pwg:ScanRegions>
-          <pwg:InputSource>Platen</pwg:InputSource>
+          <pwg:InputSource>\(source.usesFeeder ? "Feeder" : "Platen")</pwg:InputSource>
           <scan:ColorMode>\(colour.escl)</scan:ColorMode>
           <scan:XResolution>\(dpi)</scan:XResolution>
           <scan:YResolution>\(dpi)</scan:YResolution>
           <pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>
-          <scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>
+          <scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>\(duplex)
         </scan:ScanSettings>
         """
     }
 }
 
+// MARK: - Capabilities
+
+/// What a scanner says it can do (GET /eSCL/ScannerCapabilities).
+struct ScannerCapabilities: Equatable, Sendable {
+    struct Source: Equatable, Sendable {
+        /// Largest scan region, in 1/300ths of an inch.
+        var maxWidth = 0
+        var maxHeight = 0
+        var resolutions: [Int] = []
+        var colourModes: Set<String> = []
+        var formats: Set<String> = []
+
+        var limit: ScanRegion? {
+            maxWidth > 0 && maxHeight > 0 ? ScanRegion(width: maxWidth, height: maxHeight) : nil
+        }
+    }
+
+    var version: String?
+    var makeAndModel: String?
+    var platen: Source?
+    var feeder: Source?
+    var feederDuplex: Source?
+
+    init(version: String? = nil, makeAndModel: String? = nil,
+         platen: Source? = nil, feeder: Source? = nil, feederDuplex: Source? = nil) {
+        self.version = version
+        self.makeAndModel = makeAndModel
+        self.platen = platen
+        self.feeder = feeder
+        self.feederDuplex = feederDuplex
+    }
+
+    init?(xml: Data) {
+        let reader = CapabilitiesReader()
+        let parser = XMLParser(data: xml)
+        parser.shouldProcessNamespaces = true
+        parser.delegate = reader
+        guard parser.parse(), reader.sawRoot else { return nil }
+        self = reader.result
+    }
+
+    /// The input sources this scanner has, flatbed first.
+    var sources: [InputSource] {
+        var sources: [InputSource] = []
+        if platen != nil { sources.append(.flatbed) }
+        if feeder != nil { sources.append(.feeder) }
+        if feederDuplex != nil { sources.append(.feederDuplex) }
+        return sources.isEmpty ? [.flatbed] : sources
+    }
+
+    func source(_ input: InputSource) -> Source? {
+        switch input {
+        case .flatbed: platen
+        case .feeder: feeder
+        case .feederDuplex: feederDuplex ?? feeder
+        }
+    }
+}
+
+private final class CapabilitiesReader: NSObject, XMLParserDelegate {
+    var result = ScannerCapabilities()
+    var sawRoot = false
+
+    private var path: [String] = []
+    private var text = ""
+    private var source: ScannerCapabilities.Source?
+    private var range: (min: Int?, max: Int?) = (nil, nil)
+    private var duplexOption = false
+
+    private static let sourceElements = ["PlatenInputCaps", "AdfSimplexInputCaps", "AdfDuplexInputCaps"]
+    private static let commonResolutions = [75, 100, 150, 200, 300, 400, 600, 1200]
+
+    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
+                qualifiedName: String?, attributes: [String: String] = [:]) {
+        if path.isEmpty { sawRoot = name == "ScannerCapabilities" }
+        path.append(name)
+        text = ""
+        if Self.sourceElements.contains(name) { source = .init() }
+        if name == "XResolutionRange" { range = (nil, nil) }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        text += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parent = path.dropLast().last
+        path.removeLast()
+        text = ""
+
+        switch name {
+        case "Version" where path.count == 1: result.version = value
+        case "MakeAndModel" where path.count == 1: result.makeAndModel = value
+        case "AdfOption" where value == "Duplex": duplexOption = true
+        case "PlatenInputCaps": result.platen = source; source = nil
+        case "AdfSimplexInputCaps": result.feeder = source; source = nil
+        case "AdfDuplexInputCaps": result.feederDuplex = source; source = nil
+        case "MaxWidth": if let n = Int(value) { source?.maxWidth = n }
+        case "MaxHeight": if let n = Int(value) { source?.maxHeight = n }
+        case "XResolution" where parent == "DiscreteResolution":
+            if let n = Int(value), source?.resolutions.contains(n) == false { source?.resolutions.append(n) }
+        case "Min" where parent == "XResolutionRange": range.min = Int(value)
+        case "Max" where parent == "XResolutionRange": range.max = Int(value)
+        case "XResolutionRange":
+            if let min = range.min, let max = range.max {
+                for n in Self.commonResolutions where n >= min && n <= max && source?.resolutions.contains(n) == false {
+                    source?.resolutions.append(n)
+                }
+            }
+        case "ColorMode": source?.colourModes.insert(value)
+        case "DocumentFormat", "DocumentFormatExt": source?.formats.insert(value)
+        case "ScannerCapabilities":
+            // Some scanners only say "Duplex" as a feeder option, without separate limits.
+            if duplexOption, result.feederDuplex == nil { result.feederDuplex = result.feeder }
+        default: break
+        }
+    }
+}
+
 // MARK: - Client
 
-enum ScanError: LocalizedError {
+enum ScanError: LocalizedError, Equatable {
     case busy
     case http(Int)
     case noJob
     case timedOut
     case badImage
+    case feederEmpty
+    case noCapabilities
 
     var errorDescription: String? {
         switch self {
@@ -88,17 +251,39 @@ enum ScanError: LocalizedError {
         case .noJob: "The scanner didn't start the scan."
         case .timedOut: "The scan took too long."
         case .badImage: "The scanner sent an image that couldn't be read."
+        case .feederEmpty: "There's no paper in the feeder."
+        case .noCapabilities: "The scanner didn't say what it can do."
         }
     }
 }
 
-struct ScannerInfo: Equatable, Sendable {
+/// A scanner on the network. Most advertise themselves twice, over HTTP and HTTPS.
+struct ScannerInfo: Equatable, Identifiable, Sendable {
     var name: String
-    var baseURL: URL   // e.g. http://HP0123456789AB.local:8080/eSCL
+    var secureURL: URL?   // e.g. https://HP0123456789AB.local:443/eSCL
+    var plainURL: URL?    // e.g. http://HP0123456789AB.local:8080/eSCL
+
+    var id: String { name }
 
     /// "HP ENVY Photo 7100 series [89ABCD] (1234)" -> "HP ENVY Photo 7100 series"
     var displayName: String {
         name.components(separatedBy: " [").first ?? name
+    }
+
+    /// Addresses to try, encrypted first.
+    var candidates: [URL] {
+        [secureURL, plainURL].compactMap { $0 }
+    }
+
+    init(name: String, secureURL: URL? = nil, plainURL: URL? = nil) {
+        self.name = name
+        self.secureURL = secureURL
+        self.plainURL = plainURL
+    }
+
+    init(name: String, url: URL) {
+        self.init(name: name)
+        if url.scheme == "https" { secureURL = url } else { plainURL = url }
     }
 }
 
@@ -109,8 +294,19 @@ struct ESCLClient: Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 300   // high-dpi scans can take a while
         config.timeoutIntervalForResource = 600
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: LocalTrust(), delegateQueue: nil)
     }()
+
+    /// Asks the scanner what it supports.
+    func capabilities() async throws -> ScannerCapabilities {
+        var request = URLRequest(url: baseURL.appendingPathComponent("ScannerCapabilities"))
+        request.timeoutInterval = 6
+        let (data, response) = try await Self.session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ScanError.http(status) }
+        guard let capabilities = ScannerCapabilities(xml: data) else { throw ScanError.noCapabilities }
+        return capabilities
+    }
 
     /// Starts a scan and returns the job URL.
     func startJob(_ settings: ScanSettings) async throws -> URL {
@@ -124,27 +320,45 @@ struct ESCLClient: Sendable {
         switch status {
         case 201: break
         case 503: throw ScanError.busy
+        case 409 where settings.source.usesFeeder: throw ScanError.feederEmpty
         default: throw ScanError.http(status)
         }
         guard let location = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location"),
-              let jobURL = URL(string: location, relativeTo: baseURL)?.absoluteURL
+              let jobURL = Self.jobURL(location: location, baseURL: baseURL)
         else { throw ScanError.noJob }
         return jobURL
     }
 
-    /// Waits for and downloads the scanned page.
-    func fetchPage(job: URL) async throws -> Data {
+    /// The job's address, taking only the path from the scanner's Location header: some
+    /// scanners put an unreachable host, an IP address or the wrong scheme in it.
+    static func jobURL(location: String, baseURL: URL) -> URL? {
+        guard let resolved = URL(string: location, relativeTo: baseURL)?.absoluteURL,
+              var job = URLComponents(url: resolved, resolvingAgainstBaseURL: false),
+              let base = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        else { return nil }
+        job.scheme = base.scheme
+        job.host = base.host
+        job.port = base.port
+        return job.url
+    }
+
+    /// Waits for and downloads the next scanned page; nil once the job has no more pages.
+    func nextPage(job: URL) async throws -> Data? {
         let next = job.appendingPathComponent("NextDocument")
         for _ in 0..<120 {
             try Task.checkCancellation()
             let (data, response) = try await Self.session.data(from: next)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 200, !data.isEmpty { return data }
-            if status == 503 {   // still warming up
+            switch status {
+            case 200 where !data.isEmpty:
+                return data
+            case 404, 410:   // the job has finished
+                return nil
+            case 503:        // still warming up
                 try await Task.sleep(for: .seconds(1))
-                continue
+            default:
+                throw ScanError.http(status)
             }
-            throw ScanError.http(status)
         }
         throw ScanError.timedOut
     }
@@ -156,179 +370,16 @@ struct ESCLClient: Sendable {
     }
 }
 
-// MARK: - Discovery (Bonjour _uscan._tcp)
-
-@MainActor
-final class ScannerDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private let browser = NetServiceBrowser()
-    private var resolving: [NetService] = []
-    private let onFound: (ScannerInfo) -> Void
-
-    init(onFound: @escaping (ScannerInfo) -> Void) {
-        self.onFound = onFound
-        super.init()
-    }
-
-    func start() {
-        browser.delegate = self
-        browser.searchForServices(ofType: "_uscan._tcp.", inDomain: "local.")
-    }
-
-    nonisolated func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        MainActor.assumeIsolated {
-            service.delegate = self
-            resolving.append(service)
-            service.resolve(withTimeout: 10)
-        }
-    }
-
-    nonisolated func netServiceDidResolveAddress(_ service: NetService) {
-        guard let host = service.hostName, service.port > 0 else { return }
-        var path = "eSCL"
-        if let txt = service.txtRecordData(),
-           let raw = NetService.dictionary(fromTXTRecord: txt)["rs"],
-           let rs = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-           !rs.isEmpty {
-            path = rs
-        }
-        let hostName = host.hasSuffix(".") ? String(host.dropLast()) : host
-        guard let url = URL(string: "http://\(hostName):\(service.port)/\(path)") else { return }
-        let info = ScannerInfo(name: service.name, baseURL: url)
-        MainActor.assumeIsolated { onFound(info) }
-    }
-}
-
-// MARK: - Pages & PDF
-
-struct ScannedPage: Identifiable {
-    let id = UUID()
-    /// The scanner's JPEG, untouched: rotating never re-compresses it.
-    let jpeg: Data
-    let dpi: Int
-    /// Quarter turns clockwise (0–3) to show the page the right way up.
-    private(set) var quarterTurns = 0
-    private(set) var image: NSImage
-    private(set) var thumbnail: NSImage
-    /// Text found on the page, positioned for its current rotation; nil until recognition has finished.
-    var lines: [RecognizedLine]?
-
-    init?(jpeg: Data, dpi: Int) {
-        guard let (image, thumbnail) = Self.images(from: jpeg) else { return nil }
-        self.jpeg = jpeg
-        self.dpi = dpi
-        self.image = image
-        self.thumbnail = thumbnail
-    }
-
-    var orientation: CGImagePropertyOrientation {
-        [.up, .right, .down, .left][quarterTurns]
-    }
-
-    /// The JPEG with its orientation tag set, so other apps show it the right way up.
-    /// Only the metadata changes; the image data is copied as-is.
-    var orientedJPEG: Data {
-        guard quarterTurns != 0,
-              let source = CGImageSourceCreateWithData(jpeg as CFData, nil)
-        else { return jpeg }
-        let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil),
-              CGImageDestinationCopyImageSource(destination, source,
-                                                [kCGImageDestinationOrientation: orientation.rawValue] as CFDictionary, nil)
-        else { return jpeg }
-        return output as Data
-    }
-
-    mutating func rotate(clockwise: Bool) {
-        quarterTurns = (quarterTurns + (clockwise ? 1 : 3)) % 4
-        lines = nil   // the text has moved, so it's read again
-        if let (image, thumbnail) = Self.images(from: orientedJPEG) {
-            self.image = image
-            self.thumbnail = thumbnail
-        }
-    }
-
-    /// Full-size image and sidebar thumbnail, both honouring the JPEG's orientation tag.
-    private static func images(from jpeg: Data) -> (NSImage, NSImage)? {
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 360,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary),
-              let image = NSImage(data: jpeg)
-        else { return nil }
-        return (image, NSImage(cgImage: thumb, size: .zero))
-    }
-}
-
-enum PDFBuilder {
-    /// Builds a PDF with one page per scan, sized to the real paper size.
-    /// The JPEG data is embedded as-is (no re-compression), so files stay small.
-    static func make(_ pages: [ScannedPage]) -> Data? {
-        let output = NSMutableData()
-        guard let consumer = CGDataConsumer(data: output as CFMutableData) else { return nil }
-        let info = [kCGPDFContextCreator as String: "Scanner"] as CFDictionary
-        guard let context = CGContext(consumer: consumer, mediaBox: nil, info) else { return nil }
-
-        for page in pages {
-            guard let provider = CGDataProvider(data: page.jpeg as CFData),
-                  let image = CGImage(jpegDataProviderSource: provider, decode: nil,
-                                      shouldInterpolate: true, intent: .defaultIntent)
-            else { continue }
-            let pointsPerPixel = 72.0 / Double(page.dpi)
-            let imageRect = CGRect(x: 0, y: 0,
-                                   width: Double(image.width) * pointsPerPixel,
-                                   height: Double(image.height) * pointsPerPixel)
-            let sideways = page.quarterTurns % 2 == 1
-            let box = sideways ? CGRect(x: 0, y: 0, width: imageRect.height, height: imageRect.width) : imageRect
-            let boxData = withUnsafeBytes(of: box) { Data($0) }
-            context.beginPDFPage([kCGPDFContextMediaBox as String: boxData] as CFDictionary)
-            context.saveGState()
-            context.concatenate(turn(imageRect.size, quarterTurns: page.quarterTurns))
-            context.draw(image, in: imageRect)
-            context.restoreGState()
-            if let lines = page.lines {
-                drawInvisibleText(lines, pageSize: box.size, in: context)
-            }
-            context.endPDFPage()
-        }
-        context.closePDF()
-        return output as Data
-    }
-
-    /// Maps an image of the given size, drawn at the origin, onto a page
-    /// that shows it turned clockwise by `quarterTurns` quarter turns.
-    private static func turn(_ size: CGSize, quarterTurns: Int) -> CGAffineTransform {
-        let (w, h) = (size.width, size.height)
-        return switch quarterTurns {
-        case 1: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w)
-        case 2: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h)
-        case 3: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0)
-        default: .identity
-        }
-    }
-
-    /// Lays recognised text over the image in invisible ink, so the PDF can be
-    /// searched, indexed by Spotlight, and its text selected and copied.
-    private static func drawInvisibleText(_ lines: [RecognizedLine], pageSize: CGSize, in context: CGContext) {
-        context.saveGState()
-        context.setTextDrawingMode(.invisible)
-        for line in lines {
-            let rect = CGRect(x: line.box.minX * pageSize.width, y: line.box.minY * pageSize.height,
-                              width: line.box.width * pageSize.width, height: line.box.height * pageSize.height)
-            guard rect.width > 1, rect.height > 1 else { continue }
-            let font = CTFontCreateWithName("Helvetica" as CFString, rect.height * 0.85, nil)
-            let string = NSAttributedString(string: line.text,
-                                            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
-            let ctLine = CTLineCreateWithAttributedString(string)
-            let width = CTLineGetTypographicBounds(ctLine, nil, nil, nil)
-            guard width > 0 else { continue }
-            // Stretch each line horizontally so it covers the words it came from.
-            context.textMatrix = CGAffineTransform(scaleX: rect.width / width, y: 1)
-            context.textPosition = CGPoint(x: rect.minX, y: rect.minY + rect.height * 0.2)
-            CTLineDraw(ctLine, context)
-        }
-        context.restoreGState()
+/// Scanners serve HTTPS with a certificate they sign themselves, so it can never be
+/// verified against a certificate authority. This session only ever talks to devices
+/// found by Bonjour on the local network, and accepts their certificates: that keeps
+/// scans private from anyone listening on the network, which plain HTTP doesn't.
+private final class LocalTrust: NSObject, URLSessionDelegate {
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge)
+        async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust
+        else { return (.performDefaultHandling, nil) }
+        return (.useCredential, URLCredential(trust: trust))
     }
 }
