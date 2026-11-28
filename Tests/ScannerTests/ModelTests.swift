@@ -128,6 +128,20 @@ import Testing
         #expect(model.confirmingNewDocument)
     }
 
+    @Test func scanNewDocumentStartsAFreshDocument() async throws {
+        let (model, folder) = makeModel()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        model.addPage(page())
+        await model.settle()
+        let first = try #require(model.documentURL)
+
+        model.requestNewDocument(thenScan: true)
+        #expect(model.pages.isEmpty)
+        #expect(model.documentURL == nil)
+        #expect(!model.isScanning)   // no scanner here, so nothing starts
+        #expect(FileManager.default.fileExists(atPath: first.path))
+    }
+
     @Test func anEarlierScanCanBeOpenedAndAddedTo() async throws {
         let (model, folder) = makeModel()
         defer { try? FileManager.default.removeItem(at: folder) }

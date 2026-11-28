@@ -25,6 +25,8 @@ final class ScanModel {
     var selection: ScannedPage.ID?
     var status: Status = .searching
     var confirmingNewDocument = false
+    /// Set while a new document was asked for by "Scan New Document", so the scan follows it.
+    private var scanAfterNewDocument = false
 
     /// Every scanner on the network, plus the chosen one if it's currently out of sight.
     private(set) var scanners: [ScannerInfo] = []
@@ -380,11 +382,16 @@ final class ScanModel {
         autosave()
     }
 
-    func requestNewDocument() {
+    /// Starts a new document, asking first if the current pages aren't saved anywhere.
+    /// With `thenScan`, the first page of the new document is scanned straight away.
+    func requestNewDocument(thenScan: Bool = false) {
+        scanAfterNewDocument = thenScan
         if hasUnsavedPages { confirmingNewDocument = true } else { newDocument() }
     }
 
     func newDocument() {
+        let thenScan = scanAfterNewDocument
+        scanAfterNewDocument = false
         pages = []
         selection = nil
         userNamed = false
@@ -394,6 +401,7 @@ final class ScanModel {
         nameDraft = ""
         hasUnsavedPages = false
         if !isScanning { status = .ready(nil) }
+        if thenScan { scan() }
     }
 
     // MARK: Naming

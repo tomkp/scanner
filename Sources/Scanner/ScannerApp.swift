@@ -119,14 +119,6 @@ struct ContentView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
-                    model.requestNewDocument()
-                } label: {
-                    Label("New Document", systemImage: "doc.badge.plus")
-                }
-                .help("Start a new document (⌘N)")
-                .disabled(model.pages.isEmpty || model.isScanning)
-
-                Button {
                     model.showInFinder()
                 } label: {
                     Label("Show in Finder", systemImage: "folder")
@@ -308,6 +300,12 @@ struct ControlBar: View {
                     .keyboardShortcut(.cancelAction)
                     .controlSize(.large)
             } else {
+                if !model.pages.isEmpty {
+                    Button("Scan New Document") { model.requestNewDocument(thenScan: true) }
+                        .controlSize(.large)
+                        .help("Finish this document and scan the first page of a new one")
+                        .disabled(model.scanner == nil)
+                }
                 Button {
                     model.scan()
                 } label: {
