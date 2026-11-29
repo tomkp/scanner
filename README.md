@@ -1,26 +1,34 @@
 # Scanner
 
-A small macOS app for scanning paper into searchable PDFs with a network scanner or
-all-in-one printer. No drivers, no vendor software, no account.
+A macOS app that scans paper into searchable PDFs, using the scanner or all-in-one
+printer already on your network. It needs no drivers or vendor software.
 
 [![CI](https://github.com/tomkp/scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/tomkp/scanner/actions/workflows/ci.yml)
 
+![The Scanner window with a three-page scanned invoice open](docs/document.png)
+
+[Download the latest release](https://github.com/tomkp/scanner/releases/latest) ·
+[Web page](https://tomkp.github.io/scanner/)
+
 ## What it does
 
-- **Finds your scanner by itself.** Anything that speaks eSCL (also called AirScan or
-  Mopria Scan) works: most HP, Canon, Epson and Brother devices made in the last decade.
-- **One PDF per document, saved as you go.** Press Scan for each page. Every page is
-  added to the same PDF in `Documents/Scans`; there is no Save button to forget.
-- **Searchable.** Text is read on your Mac and laid invisibly over each page, so
-  Spotlight finds the document and you can select and copy from it.
-- **Names documents for you.** The first page's text becomes the file name ("Acme
-  Insurance Renewal Notice March 2026"). On macOS 26 or later with Apple Intelligence
-  this uses the on-device model; otherwise it uses the page's headline and date.
-- **Fix-ups.** Rotate, reorder and delete pages, or reopen an earlier scan (⌘O) to add
-  more. Rotating never re-compresses the image.
-- **Makes old scans searchable.** Drop existing scanned PDFs on the window. Pages are
-  copied as they are, with text added on top; the originals go to the Bin.
-- **Flatbed or document feeder,** single- or double-sided, where the scanner has one.
+- It finds the scanner on your network. Anything that speaks eSCL (also called AirScan
+  or Mopria Scan) should work, which covers most HP, Canon, Epson and Brother devices
+  from the last ten years.
+- Each document is one PDF. Press Scan for each page and the pages are added to the same
+  file in `Documents/Scans`, which is saved after every page.
+- The PDFs are searchable. Text is read on your Mac and stored behind each page image,
+  so Spotlight finds the document and you can select and copy from it.
+- New documents are named from the text on their first page ("Fernhill Cycle Works
+  Invoice November 2026"). On macOS 26 or later with Apple Intelligence the name comes
+  from the on-device model; otherwise it comes from the page's heading and date.
+- You can rotate, reorder and delete pages, or reopen an earlier scan (⌘O) to add more.
+  Rotating does not re-compress the image.
+- Existing scanned PDFs can be made searchable by dropping them on the window. Their
+  pages are copied as they are, with text added behind; the originals go to the Bin.
+- If the scanner has a document feeder, it can scan a stack, single- or double-sided.
+
+![The Scanner window before the first scan](docs/ready.png)
 
 ## Privacy
 
@@ -76,8 +84,8 @@ as a JPEG. That JPEG is embedded in the PDF untouched.
 ## Known limits
 
 - Developed against one HP flatbed. Document feeders and other makes are supported from
-  the specification but untested on real hardware, so
-  [reports](https://github.com/tomkp/scanner/issues) are welcome.
+  the specification but untested on real hardware, so please
+  [open an issue](https://github.com/tomkp/scanner/issues) if yours doesn't work.
 - Scanners serve HTTPS with self-signed certificates, which can't be verified. The app
   accepts them, as every AirScan client does: this keeps scans private from anyone
   listening on the network, but doesn't prove the device is the one it claims to be.
