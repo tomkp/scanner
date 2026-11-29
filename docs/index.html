@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scanner: scan paper to searchable PDFs on a Mac</title>
+<meta name="description" content="A Mac app that scans paper into searchable PDFs, using the scanner or all-in-one printer already on your network.">
+<meta property="og:title" content="Scanner">
+<meta property="og:description" content="A Mac app that scans paper into searchable PDFs, using the scanner or all-in-one printer already on your network.">
+<meta property="og:image" content="https://tomkp.github.io/scanner/document.png">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --page: #fbfbfa;
+    --text: #1d1d1f;
+    --quiet: #62626a;
+    --rule: #dededb;
+    --accent: #1f6feb;
+    --on-accent: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #161617;
+      --text: #ececee;
+      --quiet: #a0a0a8;
+      --rule: #333336;
+      --accent: #4c8dff;
+      --on-accent: #0b0b0c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  a { color: var(--accent); text-underline-offset: 0.15em; }
+  .wrap { max-width: 46rem; margin: 0 auto; padding: 0 1.5rem; }
+
+  header { padding: 4.5rem 0 1rem; }
+  header img { display: block; width: 84px; height: 84px; margin-bottom: 1.25rem; }
+  h1 { font-size: 2.6rem; line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 0.75rem; }
+  .lede { font-size: 1.3rem; line-height: 1.4; margin: 0 0 1.75rem; max-width: 34rem; }
+  .get { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; }
+  .button {
+    display: inline-block;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 600;
+    text-decoration: none;
+    padding: 0.7rem 1.3rem;
+    border-radius: 0.6rem;
+  }
+  .button:hover { filter: brightness(1.08); }
+  .button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .small { color: var(--quiet); font-size: 0.94rem; margin: 0; }
+
+  figure { margin: 2rem auto; max-width: 68rem; padding: 0 0.5rem; }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { color: var(--quiet); font-size: 0.94rem; text-align: center; margin-top: -0.5rem; }
+
+  dl { margin: 2rem 0 0; border-top: 1px solid var(--rule); }
+  dl > div { display: grid; grid-template-columns: 12rem 1fr; gap: 0.25rem 2rem; padding: 1.4rem 0; border-bottom: 1px solid var(--rule); }
+  dt { font-weight: 600; }
+  dd { margin: 0; text-wrap: pretty; }
+  @media (max-width: 40rem) {
+    header { padding-top: 3rem; }
+    h1 { font-size: 2.1rem; }
+    .lede { font-size: 1.15rem; }
+    dl > div { grid-template-columns: 1fr; }
+  }
+
+  h2 { font-size: 1.35rem; letter-spacing: -0.01em; margin: 3.5rem 0 0.75rem; }
+  ol { padding-left: 1.3rem; margin: 0; }
+  li { margin: 0.4rem 0; }
+  p { margin: 0 0 1rem; text-wrap: pretty; }
+
+  footer { margin-top: 4rem; padding: 1.5rem 0 3rem; border-top: 1px solid var(--rule); color: var(--quiet); font-size: 0.94rem; }
+  footer p { margin: 0; }
+</style>
+</head>
+<body>
+
+<header class="wrap">
+  <img src="icon.png" alt="" width="84" height="84">
+  <h1>Scanner</h1>
+  <p class="lede">A Mac app that scans paper into searchable PDFs, using the scanner or all-in-one printer already on your network.</p>
+  <div class="get">
+    <a class="button" href="https://github.com/tomkp/scanner/releases/latest">Download for Mac</a>
+    <p class="small">Free. Needs macOS 14 or later. <a href="https://github.com/tomkp/scanner">Source on GitHub</a>.</p>
+  </div>
+</header>
+
+<figure>
+  <img src="document.png" width="2464" height="1784"
+       alt="The Scanner window with a three-page scanned invoice open: page thumbnails down the left, the first page in the middle, and scan settings along the bottom.">
+</figure>
+
+<main class="wrap">
+  <dl>
+    <div>
+      <dt>Works with AirScan scanners</dt>
+      <dd>Scanner talks to the device over eSCL, the protocol behind AirScan and Mopria. Most HP, Canon, Epson and Brother scanners and printers from the last ten years support it, so the app is the only thing you install. It looks for the scanner on your network when it starts.</dd>
+    </div>
+    <div>
+      <dt>One PDF per document</dt>
+      <dd>Press Scan for each page. The pages go into one PDF in Documents › Scans, which is saved after every page. You can rotate, reorder and delete pages, or open an earlier scan and add to it. If the scanner has a document feeder, it can scan a stack, on one side or both.</dd>
+    </div>
+    <div>
+      <dt>Text you can search</dt>
+      <dd>The app reads the text on each page and stores it in the PDF behind the image. Spotlight then finds the document by what it says, and you can select and copy the text in Preview.</dd>
+    </div>
+    <div>
+      <dt>File names</dt>
+      <dd>A new document is named from its first page, for example “Fernhill Cycle Works Invoice November 2026”. On macOS 26 with Apple Intelligence the name comes from the on-device model. On older versions it comes from the page’s heading and date. You can type your own name at any point.</dd>
+    </div>
+    <div>
+      <dt>Older scans</dt>
+      <dd>Drop scanned PDFs you already have onto the window to make them searchable. The pages are kept as they are and the text is added behind them. The originals go to the Bin.</dd>
+    </div>
+    <div>
+      <dt>Privacy</dt>
+      <dd>Text recognition and naming happen on your Mac. The app connects to your scanner and to nothing else. It has no account, analytics or update check.</dd>
+    </div>
+  </dl>
+</main>
+
+<figure>
+  <img src="ready.png" width="2464" height="1784" loading="lazy"
+       alt="The Scanner window before the first scan, showing short instructions and the name of the scanner it found.">
+  <figcaption>What you see when the app opens.</figcaption>
+</figure>
+
+<section class="wrap">
+  <h2>Install</h2>
+  <ol>
+    <li>Download the zip from the <a href="https://github.com/tomkp/scanner/releases/latest">latest release</a>.</li>
+    <li>Unzip it and drag Scanner to your Applications folder.</li>
+    <li>Open it. macOS asks whether Scanner may find devices on your local network. Allow it, because that is how the app reaches the scanner.</li>
+  </ol>
+
+  <h2>Limits</h2>
+  <p>Scanner was built and tested with one HP flatbed. Document feeders and other makes follow the eSCL specification but have not been tried on real hardware. If yours does not work, please <a href="https://github.com/tomkp/scanner/issues">open an issue</a> and say which model it is.</p>
+
+  <footer>
+    <p>Made by Tom Kemp-Potter. <a href="https://github.com/tomkp/scanner/blob/main/LICENSE">MIT licence</a>.</p>
+  </footer>
+</section>
+
+</body>
+</html>

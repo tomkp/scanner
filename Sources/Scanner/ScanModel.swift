@@ -625,7 +625,7 @@ final class ScanModel {
             userNamed = true   // it already has a name; leave it alone
             autoNamed = true
             documentURL = url
-            status = .ready("Opened “\(name)”. New pages will be added to it.")
+            status = .ready("Opened. New pages are added to this file.")
             recognizeText(inOpened: opened)
         } catch {
             status = .failed("Couldn't open “\(name)”: \(error.localizedDescription)")
