@@ -38,7 +38,15 @@ There is no telemetry and no update check.
 
 ## Install
 
-Download the latest `Scanner-x.y.zip` from
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask tomkp/tap/scanner
+```
+
+`brew upgrade` then keeps it up to date. The app does not check for updates itself.
+
+Or download the latest `Scanner-x.y.zip` from
 [Releases](https://github.com/tomkp/scanner/releases), unzip it, and drag Scanner to
 Applications. Requires macOS 14 or later.
 
@@ -63,6 +71,13 @@ xcrun notarytool store-credentials scanner-notary --apple-id you@example.com --t
 
 VERSION=1.1 ./build.sh release      # -> build/Scanner-1.1.zip
 gh release create v1.1 build/Scanner-1.1.zip --generate-notes
+```
+
+Then update the Homebrew cask. `packaging/homebrew-cask.sh` prints it, and it goes in
+[tomkp/homebrew-tap](https://github.com/tomkp/homebrew-tap) as `Casks/scanner.rb`:
+
+```sh
+packaging/homebrew-cask.sh 1.1 build/Scanner-1.1.zip > ../homebrew-tap/Casks/scanner.rb
 ```
 
 ## How it works

@@ -74,7 +74,9 @@
   }
 
   h2 { font-size: 1.35rem; letter-spacing: -0.01em; margin: 3.5rem 0 0.75rem; }
-  ol { padding-left: 1.3rem; margin: 0; }
+  ol { padding-left: 1.3rem; margin: 0 0 1rem; }
+  pre { margin: 0 0 1rem; padding: 0.8rem 1rem; border: 1px solid var(--rule); border-radius: 0.5rem; overflow-x: auto; }
+  code { font: 0.9rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   li { margin: 0.4rem 0; }
   p { margin: 0 0 1rem; text-wrap: pretty; }
 
@@ -136,6 +138,9 @@
 
 <section class="wrap">
   <h2>Install</h2>
+  <p>With <a href="https://brew.sh">Homebrew</a>, which also keeps it up to date:</p>
+  <pre><code>brew install --cask tomkp/tap/scanner</code></pre>
+  <p>Or by hand:</p>
   <ol>
     <li>Download the zip from the <a href="https://github.com/tomkp/scanner/releases/latest">latest release</a>.</li>
     <li>Unzip it and drag Scanner to your Applications folder.</li>
