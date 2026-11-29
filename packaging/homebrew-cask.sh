@@ -15,8 +15,7 @@ cask "scanner" do
   version "$version"
   sha256 "$sum"
 
-  url "https://github.com/tomkp/scanner/releases/download/v#{version}/Scanner-#{version}.zip",
-      verified: "github.com/tomkp/scanner/"
+  url "https://github.com/tomkp/scanner/releases/download/v#{version}/Scanner-#{version}.zip"
   name "Scanner"
   desc "Scans paper into searchable PDFs with any AirScan network scanner"
   homepage "https://tomkp.github.io/scanner/"
